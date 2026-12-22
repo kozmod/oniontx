@@ -63,8 +63,8 @@ func (r Result) String() string {
 	}
 	_, _ = fmt.Fprintf(&builder, "Steps(%d):\n", len(r.Steps))
 
-	for i, track := range r.Steps {
-		_, _ = fmt.Fprintf(&builder, "  [%d] %s\n", i+1, track.string(r.errorsInTrackDataString))
+	for i, step := range r.Steps {
+		_, _ = fmt.Fprintf(&builder, "  [%d] %s\n", i+1, step.string(r.errorsInTrackDataString))
 	}
 
 	return builder.String()
