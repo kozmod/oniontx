@@ -72,6 +72,7 @@ func (t *SessionWrapper) Rollback(ctx context.Context) error {
 
 // Commit commits the transaction.
 func (t *SessionWrapper) Commit(ctx context.Context) error {
+	defer t.Session.EndSession(ctx)
 	return t.Session.CommitTransaction(ctx)
 }
 
@@ -101,5 +102,8 @@ func (t *Transactor) WithinTx(ctx context.Context, fn func(ctx context.Context) 
 // Session returns pointer of [mongo.Session].
 func (t *Transactor) Session(ctx context.Context) (*mongo.Session, bool) {
 	tx, ok := t.Transactor.TryGetTx(ctx)
+	if !ok || tx == nil {
+		return nil, false
+	}
 	return tx.Session, ok
 }
