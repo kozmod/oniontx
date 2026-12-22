@@ -160,7 +160,7 @@ steps := []saga.Step{
                 WithPanicRecovery().
                 // Add retry for action
                 WithRetry(
-                    // 2 retry attempts after the initial call, 1s between retries
+                    // 2 retry attempts after the initial call, 1s delay before each retry
                     saga.NewBaseRetryPolicy(2, 1*time.Second),
                 ),
         ).
