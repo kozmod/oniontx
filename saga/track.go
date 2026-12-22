@@ -97,29 +97,24 @@ type TrackData struct {
 }
 
 // String returns a compact representation of TrackData.
-func (ed *TrackData) String() string {
+func (ed TrackData) String() string {
 	return ed.string(false)
 }
 
-func (ed *TrackData) string(includeErrors bool) string {
+func (ed TrackData) string(includeErrors bool) string {
 	var builder strings.Builder
-	switch ed {
-	case nil:
-		_, _ = fmt.Fprintf(&builder, "{Status: %s, Calls: %d", "nil", -1)
-	default:
-		_, _ = fmt.Fprintf(&builder, "{Status: %s, Calls: %d", ed.Status, ed.Calls)
-		if len(ed.Errors) > 0 {
-			_, _ = fmt.Fprintf(&builder, ", Errors: %d", len(ed.Errors))
-			if includeErrors {
-				builder.WriteString(" [")
-				for i, err := range ed.Errors {
-					if i > 0 {
-						builder.WriteString(", ")
-					}
-					_, _ = fmt.Fprint(&builder, err)
+	_, _ = fmt.Fprintf(&builder, "{Status: %s, Calls: %d", ed.Status, ed.Calls)
+	if len(ed.Errors) > 0 {
+		_, _ = fmt.Fprintf(&builder, ", Errors: %d", len(ed.Errors))
+		if includeErrors {
+			builder.WriteString(" [")
+			for i, err := range ed.Errors {
+				if i > 0 {
+					builder.WriteString(", ")
 				}
-				builder.WriteString("]")
+				_, _ = fmt.Fprint(&builder, err)
 			}
+			builder.WriteString("]")
 		}
 	}
 
