@@ -4,6 +4,8 @@ package saga
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -14,6 +16,114 @@ import (
 type jitterFunc func(time.Duration) time.Duration
 
 func (f jitterFunc) Jitter(base time.Duration) time.Duration { return f(base) }
+
+type recordingRetryPolicy struct {
+	attempts uint32
+	events   *[]string
+}
+
+func (p recordingRetryPolicy) Attempts() uint32 { return p.attempts }
+
+func (p recordingRetryPolicy) Delay(attempt uint32) time.Duration {
+	*p.events = append(*p.events, fmt.Sprintf("delay %d", attempt))
+	return 0
+}
+
+func Test_WithRetry_delayBeforeEveryRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		attempts  uint32
+		successAt int
+		want      []string
+	}{
+		{name: "no_retries", want: []string{"call 0"}},
+		{name: "initial_success", attempts: 2, successAt: 1, want: []string{"call 0"}},
+		{name: "one_retry", attempts: 1, want: []string{"call 0", "delay 0", "call 1"}},
+		{name: "all_retries", attempts: 3, want: []string{"call 0", "delay 0", "call 1", "delay 1", "call 2", "delay 2", "call 3"}},
+		{name: "successful_retry", attempts: 3, successAt: 2, want: []string{"call 0", "delay 0", "call 1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var events []string
+			calls := 0
+			policy := recordingRetryPolicy{attempts: tc.attempts, events: &events}
+			err := WithRetry(policy, func(context.Context, Track) error {
+				events = append(events, fmt.Sprintf("call %d", calls))
+				calls++
+				if calls == tc.successAt {
+					return nil
+				}
+				return testtool.ErrExpTestA
+			})(context.Background(), nil)
+			if tc.successAt > 0 {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, testtool.ErrExpTestA)
+			}
+			if !slices.Equal(events, tc.want) {
+				t.Fatalf("events = %v; want %v", events, tc.want)
+			}
+		})
+	}
+}
+
+type cancellingRetryPolicy struct {
+	attempts uint32
+	cancel   context.CancelFunc
+}
+
+func (p cancellingRetryPolicy) Attempts() uint32 { return p.attempts }
+
+func (p cancellingRetryPolicy) Delay(uint32) time.Duration {
+	p.cancel()
+	return 0
+}
+
+func Test_WithRetry_cancelAfterDelaySkipsRetry(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	track := newExecutionTrack(nil, ExecutionStatusUncalled)
+	calls := 0
+	policy := cancellingRetryPolicy{attempts: 2, cancel: cancel}
+	err := WithRetry(policy, wrapCall(func(context.Context, Track) error {
+		calls++
+		return testtool.ErrExpTestA
+	}))(ctx, track)
+
+	require.Equal(t, 1, calls)
+	require.ErrorIs(t, err, ErrRetryFailed)
+	require.ErrorIs(t, err, ErrRetryContextDone)
+	require.ErrorIs(t, err, context.Canceled)
+	data := track.GetTrackData()
+	require.Equal(t, 1, data.Calls)
+	require.Equal(t, ExecutionStatusFail, data.Status)
+	require.Len(t, data.Errors, 2)
+	require.ErrorIs(t, data.Errors[0], testtool.ErrExpTestA)
+	require.ErrorIs(t, data.Errors[1], ErrRetryContextDone)
+	require.ErrorIs(t, data.Errors[1], context.Canceled)
+}
+
+func Test_WithRetry_cancelDuringFirstDelay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	track := newExecutionTrack(nil, ExecutionStatusUncalled)
+	calls := 0
+	err := WithRetry(NewBaseRetryPolicy(1, time.Hour), wrapCall(func(context.Context, Track) error {
+		calls++
+		return testtool.ErrExpTestA
+	}))(ctx, track)
+
+	require.Equal(t, 1, calls)
+	require.ErrorIs(t, err, ErrRetryFailed)
+	require.ErrorIs(t, err, ErrRetryContextDone)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	data := track.GetTrackData()
+	require.Equal(t, 1, data.Calls)
+	require.Equal(t, ExecutionStatusFail, data.Status)
+	require.Len(t, data.Errors, 2)
+	require.ErrorIs(t, data.Errors[0], testtool.ErrExpTestA)
+	require.ErrorIs(t, data.Errors[1], context.DeadlineExceeded)
+}
 
 func Test_backoff(t *testing.T) {
 	t.Run("exponential", func(t *testing.T) {

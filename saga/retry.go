@@ -14,7 +14,7 @@ type (
 	//
 	// Implementations should provide:
 	//   - Number of retry attempts after the initial call
-	//   - Delay calculation based on attempt number
+	//   - Delay calculation based on the zero-based retry number (0 for the first retry)
 	RetryPolicy interface {
 		Attempts() uint32
 		Delay(attempt uint32) time.Duration
@@ -126,14 +126,16 @@ func (o AdvancedRetryPolicy) limitDelay(delay time.Duration) time.Duration {
 
 // WithRetry returns a function with retry logic for execution.
 // It makes the initial call and then up to policy.Attempts() retry calls until fn succeeds.
-// Between attempts, it waits for the delay determined by the RetryPolicy strategy.
+// Before every retry, including the first one, it waits for policy.Delay(i), where i is the
+// zero-based retry number: Delay(0) before the first retry, Delay(attempts-1) before the last.
 // Context cancellation is checked before the initial call, before each retry, and while waiting
-// between attempts.
+// for a retry delay.
 //
 // Behavior:
 //   - If attempts = 0, the function executes fn once unless the context is already done, and returns its result
 //   - On first successful execution, returns nil and sets status to ExecutionStatusSuccess
-//   - On failure, retries up to policy.Attempts() times with delays between attempts
+//   - On failure, retries up to policy.Attempts() times, waiting for policy.Delay(i) before each retry
+//   - policy.Delay is called policy.Attempts() times when all retries are executed
 //   - Context cancellation is respected before each attempt and during retry delays
 //   - Errors from failed attempts are recorded when Track supports internal state updates
 //   - Each retry attempt is wrapped with a "retry [N]" prefix for error context
@@ -177,31 +179,26 @@ func WithRetry(policy RetryPolicy, fn func(ctx context.Context, track Track) err
 			return err
 		}
 
-		// retries
+		// Wait before each retry, including the first one.
 	stop:
 		for i := range attempts {
 			retryTrack := newExecutionRetryTrack(track, i)
-			select {
-			case <-ctx.Done():
-				err = errors.Join(ErrRetryContextDone, ctx.Err())
+			if waitErr := ctx.Err(); waitErr != nil {
+				err = errors.Join(ErrRetryContextDone, waitErr)
 				retryTrack.apply(newTrackFailedAct(err))
-
 				break stop
-			default:
-				err = fn(ctx, retryTrack)
-				if err == nil {
-					retryTrack.apply(newTrackSucceededAct())
-					break stop
-				}
-				retryTrack.apply(newTrackFailedAct(err))
-				if i < attempts-1 {
-					if waitErr := waitRetryDelay(ctx, policy.Delay(i)); waitErr != nil {
-						err = errors.Join(ErrRetryContextDone, waitErr)
-						retryTrack.apply(newTrackFailedAct(err))
-						break stop
-					}
-				}
 			}
+			if waitErr := waitRetryDelay(ctx, policy.Delay(i)); waitErr != nil {
+				err = errors.Join(ErrRetryContextDone, waitErr)
+				retryTrack.apply(newTrackFailedAct(err))
+				break stop
+			}
+			err = fn(ctx, retryTrack)
+			if err == nil {
+				retryTrack.apply(newTrackSucceededAct())
+				break stop
+			}
+			retryTrack.apply(newTrackFailedAct(err))
 		}
 
 		if err != nil {
@@ -212,6 +209,10 @@ func WithRetry(policy RetryPolicy, fn func(ctx context.Context, track Track) err
 }
 
 func waitRetryDelay(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return ctx.Err()
+	}
+
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 
@@ -219,6 +220,6 @@ func waitRetryDelay(ctx context.Context, delay time.Duration) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
-		return nil
+		return ctx.Err()
 	}
 }
