@@ -68,13 +68,36 @@ type (
 ```
 ### Usage
 
-Create a `Transactor` from a concrete transaction beginner and a context operator:
+For `database/sql`, wrap the database and transaction to implement the `mtx`
+interfaces. This is an SQL example; wrappers for other integrations follow the
+same approach, adapted to the driver's API and transaction guarantees. The
+wrappers below also expose `ExecContext` through their embedded types:
 
 ```go
+type executor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+type dbWrapper struct{ *sql.DB }
+type txWrapper struct{ *sql.Tx }
+
+func (db *dbWrapper) BeginTx(ctx context.Context) (*txWrapper, error) {
+	tx, err := db.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &txWrapper{Tx: tx}, nil
+}
+
+func (tx *txWrapper) Commit(context.Context) error   { return tx.Tx.Commit() }
+func (tx *txWrapper) Rollback(context.Context) error { return tx.Tx.Rollback() }
+
 type txKey struct{}
 
-operator := mtx.NewContextOperator[txKey, *Tx](txKey{})
-transactor := mtx.NewTransactor[*DB, *Tx](db, operator)
+// sqlDB is an initialized *sql.DB.
+db := &dbWrapper{DB: sqlDB}
+operator := mtx.NewContextOperator[txKey, *txWrapper](txKey{})
+transactor := mtx.NewTransactor[*dbWrapper, *txWrapper](db, operator)
 ```
 
 Application services run business operations inside `WithinTx`:
@@ -95,11 +118,16 @@ Repositories can reuse an active transaction from context and fall back to the
 base connection when no transaction is active:
 
 ```go
-executor, ok := transactor.TryGetTx(ctx)
-if !ok {
-	executor = transactor.TxBeginner()
+var exec executor = transactor.TxBeginner()
+if tx, ok := transactor.TryGetTx(ctx); ok {
+	exec = tx
 }
+_, err := exec.ExecContext(ctx, "INSERT INTO items (name) VALUES ($1)", name)
 ```
+
+The placeholder syntax depends on the SQL driver. `database/sql` controls the
+transaction lifetime through the context passed to `BeginTx`; its `Commit` and
+`Rollback` methods do not accept a context.
 
 Nested `WithinTx` calls reuse the transaction already stored in context, so
 multiple use cases can participate in the same transaction without passing the
